@@ -1,0 +1,69 @@
+name: CI / Security Verification
+
+on:
+  push:
+    branches: [ "main", "master", "develop" ]
+  pull_request:
+    branches: [ "main", "master", "develop" ]
+
+jobs:
+  test-and-verify:
+    name: Security Tests & Static Analysis
+    runs-on: ubuntu-latest
+
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: saas_landlord
+        ports:
+          - 3306:3306
+        options: --health-cmd="mysqladmin ping" --health-interval=10s --health-timeout=5s --health-retries=3
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup PHP Environment
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+          extensions: mbstring, pdo, pdo_mysql, openssl, sodium, intl, bcmath, fileinfo
+          coverage: none
+
+      - name: Setup Node.js Environment
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install Composer Dependencies
+        run: composer install --prefer-dist --no-progress --no-interaction
+
+      - name: Install NPM Dependencies & Build Assets
+        run: |
+          npm ci
+          npm run build
+
+      - name: Environment Configuration
+        run: |
+          cp .env.example .env
+          sed -i 's/DB_CONNECTION=sqlite/DB_CONNECTION=landlord/g' .env
+          sed -i 's/# DB_HOST=127.0.0.1/DB_HOST=127.0.0.1/g' .env
+          sed -i 's/# DB_PORT=3306/DB_PORT=3306/g' .env
+          sed -i 's/# DB_DATABASE=laravel/DB_DATABASE=saas_landlord/g' .env
+          sed -i 's/# DB_USERNAME=root/DB_USERNAME=root/g' .env
+          sed -i 's/# DB_PASSWORD=/DB_PASSWORD=root/g' .env
+          php artisan key:generate
+
+      - name: Provision Landlord & Tenant Schema Fixtures
+        run: |
+          php artisan migrate --database=landlord --force
+          php artisan db:seed --force
+
+      - name: Execute Security & Business Logic Pest Test Suite
+        run: php artisan test --filter="AttackSimulationTest|PipelineAndAuditTest"
+
+      - name: Run Static Analysis Checks
+        run: ./vendor/bin/phpstan analyse --no-progress
